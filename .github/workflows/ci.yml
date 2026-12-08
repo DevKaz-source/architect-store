@@ -13,6 +13,19 @@ jobs:
     name: Tests and lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -22,6 +35,23 @@ jobs:
 
       - name: Run quality gate
         run: docker run --rm architect-store:test
+
+      - name: Verify migration and PostgreSQL transaction suite
+        env:
+          PG_PORT: ${{ job.services.postgres.ports[5432] }}
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$PG_CONTAINER" createdb -U postgres architect_migrations
+          docker exec "$PG_CONTAINER" createdb -U postgres architect_tests
+          migration_url="postgresql+asyncpg://postgres:ci-only@127.0.0.1:$PG_PORT/architect_migrations"
+          tests_url="postgresql+asyncpg://postgres:ci-only@127.0.0.1:$PG_PORT/architect_tests"
+          docker run --rm --network host -e DATABASE_URL="$migration_url" architect-store:test \
+            alembic upgrade head
+          docker run --rm --network host -e DATABASE_URL="$migration_url" architect-store:test \
+            alembic downgrade 0002_reloadly_supplier
+          docker run --rm --network host -e DATABASE_URL="$migration_url" architect-store:test \
+            alembic upgrade head
+          docker run --rm --network host -e TEST_DATABASE_URL="$tests_url" architect-store:test pytest -q
 
   runtime-image:
     name: Runtime image

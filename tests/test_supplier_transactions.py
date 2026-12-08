@@ -11,7 +11,7 @@ from aiogram.exceptions import TelegramRetryAfter
 from aiogram.methods import SendMessage
 from sqlalchemy import func, select, update
 
-from app.db import SessionFactory
+from app.db import SessionFactory, engine
 from app.models import (
     DeliveryType,
     FulfillmentMode,
@@ -369,4 +369,29 @@ async def test_stale_supplier_receipt_does_not_reopen_delivered_order(clean_data
         )
         assert row is not None and row.status == SupplierOrderStatus.DELIVERED
         assert row.provider_status == "SUCCESSFUL"
+        assert await session.scalar(select(func.count(WalletEntry.id))) == 1
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+async def test_concurrent_purchase_debits_and_submits_once_on_postgres(clean_database) -> None:
+    user_id, product_id = await _create_supplier_product(2036)
+    supplier = FakeSupplier()
+
+    async def purchase():
+        return await purchase_product(
+            telegram_id=2036,
+            product_id=product_id,
+            idempotency_key="supplier:concurrent:2036",
+            supplier=supplier,
+        )
+
+    first, second = await asyncio.wait_for(asyncio.gather(purchase(), purchase()), timeout=5)
+
+    assert first.order_id == second.order_id
+    assert first.repeated != second.repeated
+    assert supplier.order_calls == 1
+    async with SessionFactory() as session:
+        wallet = await session.get(Wallet, user_id)
+        assert wallet is not None and wallet.balance_cents == 4_000
+        assert await session.scalar(select(func.count(Order.id))) == 1
         assert await session.scalar(select(func.count(WalletEntry.id))) == 1

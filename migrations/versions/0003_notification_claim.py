@@ -10,10 +10,13 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "supplier_orders", sa.Column("notification_claimed_at", sa.DateTime(timezone=True))
-    )
-    op.add_column("supplier_orders", sa.Column("notification_retry_at", sa.DateTime(timezone=True)))
+    # Revision 0001 bootstraps fresh databases using current model metadata.
+    existing = {
+        column["name"] for column in sa.inspect(op.get_bind()).get_columns("supplier_orders")
+    }
+    for name in ("notification_claimed_at", "notification_retry_at"):
+        if name not in existing:
+            op.add_column("supplier_orders", sa.Column(name, sa.DateTime(timezone=True)))
 
 
 def downgrade() -> None:
