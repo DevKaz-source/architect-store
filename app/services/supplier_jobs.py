@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 from html import escape
 
 from aiogram import Bot
+from aiogram.exceptions import TelegramRetryAfter
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.models import OrderStatus
-from app.money import format_brl
 from app.services.catalog import (
+    claim_supplier_notification,
+    finish_supplier_notification,
     list_reconcilable_supplier_orders,
     list_supplier_notifications,
-    mark_supplier_customer_notified,
     reconcile_supplier_order,
 )
 from app.suppliers.base import GiftCardSupplier
@@ -21,36 +24,44 @@ logger = logging.getLogger(__name__)
 
 async def _notify_finished_orders(bot: Bot, supplier: GiftCardSupplier) -> None:
     for notification in await list_supplier_notifications(supplier):
-        result = notification.result
-        try:
-            if result.status == OrderStatus.DELIVERED and result.delivery:
-                await bot.send_message(
-                    notification.telegram_id,
-                    f"✅ <b>Seu pedido ficou pronto</b>\n"
-                    f"Pedido: <code>{result.public_code}</code>\n"
-                    f"Produto: {escape(result.product_name)}\n\n"
-                    "A entrega será enviada na próxima mensagem.",
-                )
-                await bot.send_message(
-                    notification.telegram_id,
-                    result.delivery,
-                    parse_mode=None,
-                    protect_content=True,
-                )
-            elif result.status == OrderStatus.REFUNDED:
-                await bot.send_message(
-                    notification.telegram_id,
-                    f"⚠️ <b>Pedido reembolsado</b>\n"
-                    f"Pedido: <code>{result.public_code}</code>\n"
-                    f"O fornecedor não concluiu a operação. "
-                    f"Seu saldo atual é <b>{format_brl(result.balance_cents)}</b>.",
-                )
-            else:
-                continue
-        except Exception:
-            logger.exception("Falha ao avisar cliente sobre pedido %s", result.public_code)
+        claimed_at = await claim_supplier_notification(notification.order_id)
+        if claimed_at is None:
             continue
-        await mark_supplier_customer_notified(result.order_id)
+        title = (
+            "✅ Seu pedido ficou pronto"
+            if notification.status == OrderStatus.DELIVERED
+            else "⚠️ Seu pedido foi reembolsado"
+        )
+        try:
+            await bot.send_message(
+                notification.telegram_id,
+                f"<b>{title}</b>\n"
+                f"Pedido: <code>{escape(notification.public_code)}</code>\n"
+                f"Produto: {escape(notification.product_name)}\n\n"
+                "Consulte o resultado em Meus pedidos.",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [InlineKeyboardButton(text="Meus pedidos", callback_data="home:orders")]
+                    ]
+                ),
+                protect_content=True,
+            )
+        except TelegramRetryAfter as exc:
+            # Telegram explicitly rejected this request: a later attempt is safe.
+            await finish_supplier_notification(
+                notification.order_id,
+                claimed_at,
+                retry_at=datetime.now(UTC) + timedelta(seconds=max(1, exc.retry_after)),
+            )
+        except Exception as exc:
+            # A timeout can mean Telegram accepted the message. Never replay it blindly.
+            logger.warning(
+                "Resultado incerto ao avisar sobre pedido %s (%s)",
+                notification.public_code,
+                type(exc).__name__,
+            )
+        else:
+            await finish_supplier_notification(notification.order_id, claimed_at)
 
 
 async def run_supplier_reconciler(

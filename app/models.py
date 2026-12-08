@@ -357,6 +357,8 @@ class SupplierOrder(Base):
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     fulfilled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notification_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notification_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     customer_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

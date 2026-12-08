@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import and_, false, func, or_, select
+from sqlalchemy import and_, false, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionFactory
@@ -102,7 +102,10 @@ class OrderSummary:
 @dataclass(frozen=True)
 class SupplierNotification:
     telegram_id: int
-    result: PurchaseResult
+    order_id: uuid.UUID
+    public_code: str
+    product_name: str
+    status: OrderStatus
 
 
 def _box() -> SecretBox:
@@ -792,16 +795,14 @@ async def list_supplier_notifications(
     async with SessionFactory() as session:
         rows = (
             await session.execute(
-                select(Order, Product, StockItem, Wallet, User)
+                select(Order.id, Order.public_code, Product.name, Order.status, User.telegram_id)
                 .join(SupplierOrder, SupplierOrder.order_id == Order.id)
                 .join(Product, Product.id == Order.product_id)
-                .outerjoin(StockItem, StockItem.id == Order.stock_item_id)
-                .join(Wallet, Wallet.user_id == Order.user_id)
                 .join(User, User.id == Order.user_id)
                 .where(
                     SupplierOrder.supplier == supplier.name,
                     SupplierOrder.environment == supplier.environment,
-                    SupplierOrder.customer_notified_at.is_(None),
+                    *_notification_available(datetime.now(UTC)),
                     Order.status.in_([OrderStatus.DELIVERED, OrderStatus.REFUNDED]),
                 )
                 .order_by(SupplierOrder.updated_at)
@@ -810,24 +811,56 @@ async def list_supplier_notifications(
         ).all()
         return [
             SupplierNotification(
-                telegram_id=user.telegram_id,
-                result=_purchase_result(
-                    order=order,
-                    product=product,
-                    stock=stock,
-                    balance_cents=wallet.balance_cents,
-                    repeated=True,
-                ),
+                telegram_id=telegram_id,
+                order_id=order_id,
+                public_code=public_code,
+                product_name=product_name,
+                status=status,
             )
-            for order, product, stock, wallet, user in rows
+            for order_id, public_code, product_name, status, telegram_id in rows
         ]
 
 
-async def mark_supplier_customer_notified(order_id: uuid.UUID) -> None:
+def _notification_available(now: datetime) -> tuple:
+    return (
+        SupplierOrder.customer_notified_at.is_(None),
+        SupplierOrder.notification_claimed_at.is_(None),
+        or_(
+            SupplierOrder.notification_retry_at.is_(None),
+            SupplierOrder.notification_retry_at <= now,
+        ),
+    )
+
+
+async def claim_supplier_notification(order_id: uuid.UUID) -> datetime | None:
+    now = datetime.now(UTC)
     async with SessionFactory() as session:
-        supplier_order = await session.scalar(
-            select(SupplierOrder).where(SupplierOrder.order_id == order_id).with_for_update()
+        row = await session.scalar(
+            update(SupplierOrder)
+            .where(SupplierOrder.order_id == order_id, *_notification_available(now))
+            .values(notification_claimed_at=now, notification_retry_at=None)
+            .returning(SupplierOrder.id)
         )
-        if supplier_order is not None and supplier_order.customer_notified_at is None:
-            supplier_order.customer_notified_at = datetime.now(UTC)
-            await session.commit()
+        await session.commit()
+        return now if row is not None else None
+
+
+async def finish_supplier_notification(
+    order_id: uuid.UUID, claimed_at: datetime, *, retry_at: datetime | None = None
+) -> None:
+    values = (
+        {"customer_notified_at": datetime.now(UTC)}
+        if retry_at is None
+        else {"notification_claimed_at": None, "notification_retry_at": retry_at}
+    )
+    async with SessionFactory() as session:
+        await session.execute(
+            update(SupplierOrder)
+            .where(
+                SupplierOrder.order_id == order_id,
+                SupplierOrder.notification_claimed_at == claimed_at,
+                SupplierOrder.customer_notified_at.is_(None),
+            )
+            .values(**values)
+        )
+        await session.commit()
