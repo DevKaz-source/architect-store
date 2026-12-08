@@ -361,24 +361,41 @@ def _transaction_matches(
 
 async def _record_transaction(order_id: uuid.UUID, transaction: SupplierTransaction) -> bool:
     async with SessionFactory() as session:
+        # Match refund/delivery lock order and do not regress state on a late response.
+        order = await session.scalar(select(Order).where(Order.id == order_id).with_for_update())
+        if order is None:
+            raise LookupError("Pedido do fornecedor não encontrado")
         row = (
             await session.execute(
                 select(SupplierOrder, SupplierOffer)
                 .join(SupplierOffer, SupplierOffer.id == SupplierOrder.offer_id)
                 .where(SupplierOrder.order_id == order_id)
-                .with_for_update()
+                .with_for_update(of=SupplierOrder)
             )
         ).first()
         if row is None:
             raise LookupError("Pedido do fornecedor não encontrado")
         supplier_order, offer = row
+        if order.status in {OrderStatus.DELIVERED, OrderStatus.REFUNDED}:
+            # A confirmed reversal after delivery still deserves manual review.
+            if (
+                order.status == OrderStatus.DELIVERED
+                and transaction.status == "REFUNDED"
+                and supplier_order.external_transaction_id == transaction.transaction_id
+                and _transaction_matches(transaction, supplier_order=supplier_order, offer=offer)
+            ):
+                supplier_order.status = SupplierOrderStatus.REVIEW
+                supplier_order.provider_detail = (
+                    "Fornecedor indicou estorno após entrega; revisão manual"
+                )
+                supplier_order.last_reconciled_at = datetime.now(UTC)
+                await session.commit()
+            return False
         if not _transaction_matches(transaction, supplier_order=supplier_order, offer=offer):
             supplier_order.status = SupplierOrderStatus.REVIEW
             supplier_order.provider_detail = "Transação divergente retornada pelo fornecedor"
             supplier_order.last_reconciled_at = datetime.now(UTC)
-            order = await session.get(Order, order_id)
-            if order is not None and order.status != OrderStatus.DELIVERED:
-                order.status = OrderStatus.REVIEW
+            order.status = OrderStatus.REVIEW
             await session.commit()
             return False
         supplier_order.external_transaction_id = transaction.transaction_id
@@ -401,12 +418,19 @@ async def _deliver_supplier_code(
         delivery = code.as_delivery()
     except SupplierError as exc:
         async with SessionFactory() as session:
+            order = await session.scalar(
+                select(Order).where(Order.id == order_id).with_for_update()
+            )
             supplier_order = await session.scalar(
                 select(SupplierOrder)
                 .where(SupplierOrder.order_id == order_id)
                 .with_for_update()
             )
-            if supplier_order is not None:
+            if (
+                order is not None
+                and supplier_order is not None
+                and order.status not in {OrderStatus.DELIVERED, OrderStatus.REFUNDED}
+            ):
                 supplier_order.status = SupplierOrderStatus.SUBMITTED
                 supplier_order.provider_detail = f"Código ainda indisponível: {exc}"[:500]
                 supplier_order.last_reconciled_at = datetime.now(UTC)

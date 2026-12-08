@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock
@@ -19,10 +20,11 @@ from app.models import (
     Product,
     SupplierOffer,
     SupplierOrder,
+    SupplierOrderStatus,
     Wallet,
     WalletEntry,
 )
-from app.services import supplier_jobs
+from app.services import catalog, supplier_jobs
 from app.services.catalog import purchase_product, reconcile_supplier_order, reveal_order
 from app.services.users import accept_terms, get_or_create_user
 from app.suppliers.base import (
@@ -345,3 +347,26 @@ async def test_telegram_timeout_stays_ambiguous_without_replaying(clean_database
     await supplier_jobs._notify_finished_orders(bot, supplier)
     assert bot.send_message.await_count == 1
     assert (await reveal_order(2034, completed.order_id)).delivery == completed.delivery
+
+
+async def test_stale_supplier_receipt_does_not_reopen_delivered_order(clean_database) -> None:
+    supplier, completed = await _deliver_ambiguous_demo_order(2035)
+    async with SessionFactory() as session:
+        row = await session.scalar(
+            select(SupplierOrder).where(SupplierOrder.order_id == completed.order_id)
+        )
+        assert row is not None
+        delayed = replace(supplier.transaction(row.custom_identifier), status="PROCESSING")
+
+    result = await catalog._apply_supplier_transaction(
+        completed.order_id, supplier=supplier, transaction=delayed
+    )
+    assert result.status == OrderStatus.DELIVERED
+    assert result.delivery == completed.delivery
+    async with SessionFactory() as session:
+        row = await session.scalar(
+            select(SupplierOrder).where(SupplierOrder.order_id == completed.order_id)
+        )
+        assert row is not None and row.status == SupplierOrderStatus.DELIVERED
+        assert row.provider_status == "SUCCESSFUL"
+        assert await session.scalar(select(func.count(WalletEntry.id))) == 1
