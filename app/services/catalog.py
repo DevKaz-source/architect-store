@@ -87,6 +87,7 @@ class PurchaseResult:
     balance_cents: int
     status: OrderStatus
     repeated: bool = False
+    supplier_fulfillment: bool = False
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,7 @@ def _purchase_result(
         balance_cents=balance_cents,
         status=order.status,
         repeated=repeated,
+        supplier_fulfillment=product.fulfillment_mode == FulfillmentMode.SUPPLIER,
     )
 
 

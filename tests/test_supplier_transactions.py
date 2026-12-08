@@ -395,3 +395,22 @@ async def test_concurrent_purchase_debits_and_submits_once_on_postgres(clean_dat
         assert wallet is not None and wallet.balance_cents == 4_000
         assert await session.scalar(select(func.count(Order.id))) == 1
         assert await session.scalar(select(func.count(WalletEntry.id))) == 1
+
+
+async def test_bot_confirmation_and_reconciler_share_notification_claim(clean_database) -> None:
+    from app.bot.handlers.catalog import buy
+
+    _user_id, product_id = await _create_supplier_product(2037)
+    supplier = FakeSupplier()
+    callback = AsyncMock()
+    callback.data = f"buy:{product_id}:fixture"
+    callback.from_user.id = 2037
+
+    await buy(callback, supplier)
+    await supplier_jobs._notify_finished_orders(callback.bot, supplier)
+
+    assert callback.bot.send_message.await_count == 1
+    assert callback.message.answer.await_count == 0
+    notification_text = callback.bot.send_message.await_args.args[1]
+    assert "Meus pedidos" in notification_text
+    assert "RELOADLY-CODE-123" not in notification_text
