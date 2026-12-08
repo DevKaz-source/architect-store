@@ -40,6 +40,10 @@ compra sandbox, atualização transacional do saldo e histórico de pedidos no T
 - CLI para catálogo, estoque, aprovação mock e ajustes auditáveis.
 - Docker, PostgreSQL, Alembic e testes unitários do núcleo.
 
+[Validação técnica e limites operacionais](docs/VALIDACAO-2026-12-08.md):
+o aviso do Telegram pode não chegar em falhas de rede; o resultado permanece
+disponível em **Meus pedidos**.
+
 ## Arquitetura
 
 ```mermaid
