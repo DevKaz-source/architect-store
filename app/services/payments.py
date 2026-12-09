@@ -207,22 +207,37 @@ async def reconcile_snapshot(snapshot: PixOrderSnapshot) -> ReconcileResult:
         if user is None:
             raise LookupError("Usuário do depósito não encontrado")
 
+        already_reversed = deposit.status in {DepositStatus.REFUNDED, DepositStatus.CHARGED_BACK}
         if (
             snapshot.external_reference != deposit.external_reference
             or snapshot.amount_cents != deposit.amount_cents
         ):
-            deposit.status = DepositStatus.REVIEW
-            deposit.provider_status = snapshot.status
-            deposit.provider_status_detail = snapshot.status_detail
-            await session.commit()
+            if not already_reversed:
+                deposit.status = DepositStatus.REVIEW
+                deposit.provider_status = snapshot.status
+                deposit.provider_status_detail = snapshot.status_detail
+                await session.commit()
             raise DepositMismatch("Referência ou valor do Pix diverge do depósito")
 
         if deposit.provider_order_id is None:
             deposit.provider_order_id = snapshot.provider_order_id
         elif deposit.provider_order_id != snapshot.provider_order_id:
-            deposit.status = DepositStatus.REVIEW
-            await session.commit()
+            if not already_reversed:
+                deposit.status = DepositStatus.REVIEW
+                await session.commit()
             raise DepositMismatch("O identificador do pedido Pix diverge do depósito")
+
+        if already_reversed:
+            # An older delivery may have fetched the accredited snapshot before the reversal.
+            # Never re-credit or overwrite the final provider state when it arrives late.
+            return ReconcileResult(
+                changed=False,
+                event=deposit.status.value,
+                telegram_id=user.telegram_id,
+                amount_cents=deposit.amount_cents,
+                balance_cents=None,
+                deposit_id=deposit.id,
+            )
 
         deposit.provider_status = snapshot.status
         deposit.provider_status_detail = snapshot.status_detail
@@ -230,7 +245,8 @@ async def reconcile_snapshot(snapshot: PixOrderSnapshot) -> ReconcileResult:
         credited = snapshot.status == "processed" and snapshot.status_detail == "accredited"
         reversed_status = snapshot.status in {"refunded", "charged_back"}
 
-        if credited and deposit.status != DepositStatus.CREDITED:
+        was_credited = deposit.credited_at is not None or deposit.status == DepositStatus.CREDITED
+        if credited and not was_credited:
             wallet = await session.scalar(
                 select(Wallet).where(Wallet.user_id == deposit.user_id).with_for_update()
             )
@@ -261,7 +277,7 @@ async def reconcile_snapshot(snapshot: PixOrderSnapshot) -> ReconcileResult:
                 deposit_id=deposit.id,
             )
 
-        if reversed_status and deposit.status == DepositStatus.CREDITED:
+        if reversed_status and was_credited:
             wallet = await session.scalar(
                 select(Wallet).where(Wallet.user_id == deposit.user_id).with_for_update()
             )
@@ -295,6 +311,16 @@ async def reconcile_snapshot(snapshot: PixOrderSnapshot) -> ReconcileResult:
                 balance_cents=wallet.balance_cents,
                 deposit_id=deposit.id,
             )
+
+        if reversed_status:
+            # The provider reversed an order before this application ever credited a wallet.
+            # Record the final state without debiting the customer.
+            deposit.status = (
+                DepositStatus.REFUNDED
+                if snapshot.status == "refunded"
+                else DepositStatus.CHARGED_BACK
+            )
+            deposit.reversed_at = datetime.now(UTC)
 
         mapped = {
             "expired": DepositStatus.EXPIRED,

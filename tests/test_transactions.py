@@ -133,6 +133,9 @@ async def test_pix_credit_and_reversal_are_idempotent(clean_database) -> None:
     repeated_reversal = await reconcile_snapshot(reversed_snapshot)
     assert reversal.changed is True
     assert repeated_reversal.changed is False
+    delayed_approval = await reconcile_snapshot(approved)
+    assert delayed_approval.changed is False
+    assert delayed_approval.event == "refunded"
     async with SessionFactory() as session:
         wallet = await session.get(Wallet, user.id)
         assert wallet is not None and wallet.balance_cents == 0
@@ -163,3 +166,36 @@ async def test_support_messages_are_encrypted_and_threaded(clean_database) -> No
         messages = (await session.scalars(select(SupportMessage))).all()
         assert len(messages) == 2
         assert first_text.encode() not in messages[0].body_ciphertext
+
+
+async def test_pix_refunded_before_approval_never_touches_wallet(clean_database) -> None:
+    user = await get_or_create_user(telegram_id=1004, username=None, first_name="Pagador")
+    deposit_id = uuid.uuid4()
+    reference = f"credit_{deposit_id.hex}"
+    async with SessionFactory() as session:
+        session.add(
+            Deposit(
+                id=deposit_id,
+                user_id=user.id,
+                amount_cents=5_000,
+                status=DepositStatus.PENDING,
+                provider="mercado_pago",
+                external_reference=reference,
+            )
+        )
+        await session.commit()
+
+    refunded = await reconcile_snapshot(
+        PixOrderSnapshot("ORDER-TEST-1004", reference, 5_000, "refunded", "refunded")
+    )
+    accredited = await reconcile_snapshot(
+        PixOrderSnapshot("ORDER-TEST-1004", reference, 5_000, "processed", "accredited")
+    )
+    assert refunded.changed is False and refunded.event == "refunded"
+    assert accredited.changed is False and accredited.event == "refunded"
+    async with SessionFactory() as session:
+        wallet = await session.get(Wallet, user.id)
+        deposit = await session.get(Deposit, deposit_id)
+        assert wallet is not None and wallet.balance_cents == 0
+        assert deposit is not None and deposit.provider_status == "refunded"
+        assert await session.scalar(select(func.count(WalletEntry.id))) == 0

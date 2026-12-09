@@ -22,15 +22,16 @@ from app.services.catalog import (
     InsufficientBalance,
     OutOfStock,
     ProductUnavailable,
+    SupplierNotification,
     TermsRequired,
     UserBlocked,
     get_catalog_item,
     list_catalog,
     list_user_orders,
-    mark_supplier_customer_notified,
     purchase_product,
     reveal_order,
 )
+from app.services.supplier_jobs import send_supplier_notification
 from app.suppliers.base import GiftCardSupplier
 
 router = Router(name="catalog")
@@ -174,6 +175,21 @@ async def buy(callback: CallbackQuery, giftcard_supplier: GiftCardSupplier | Non
     if callback.message:
         if callback.message.reply_markup:
             await callback.message.edit_reply_markup(reply_markup=None)
+        if result.supplier_fulfillment and result.status in {
+            OrderStatus.DELIVERED,
+            OrderStatus.REFUNDED,
+        }:
+            await send_supplier_notification(
+                callback.bot,
+                SupplierNotification(
+                    telegram_id=callback.from_user.id,
+                    order_id=result.order_id,
+                    public_code=result.public_code,
+                    product_name=result.product_name,
+                    status=result.status,
+                ),
+            )
+            return
         repeated = "\n<i>Esta compra já havia sido concluída.</i>" if result.repeated else ""
         if result.status == OrderStatus.REFUNDED:
             await callback.message.answer(
@@ -182,7 +198,6 @@ async def buy(callback: CallbackQuery, giftcard_supplier: GiftCardSupplier | Non
                 f"O fornecedor rejeitou a operação e o valor voltou automaticamente.\n"
                 f"Saldo: <b>{format_brl(result.balance_cents)}</b>"
             )
-            await mark_supplier_customer_notified(result.order_id)
             return
         if result.status in {OrderStatus.PROCESSING, OrderStatus.REVIEW}:
             await callback.message.answer(
@@ -210,7 +225,6 @@ async def buy(callback: CallbackQuery, giftcard_supplier: GiftCardSupplier | Non
         await callback.message.answer(
             "Guarde os dados em local seguro. Em caso de problema, abra um chamado.",
         )
-        await mark_supplier_customer_notified(result.order_id)
 
 
 @router.message(Command("compras"))

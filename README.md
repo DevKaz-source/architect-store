@@ -9,7 +9,6 @@
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-32%20passed-2EA44F)
 ![Status](https://img.shields.io/badge/status-sandbox-F59E0B)
 [![CI](https://github.com/DevKaz-source/architect-store/actions/workflows/ci.yml/badge.svg)](https://github.com/DevKaz-source/architect-store/actions/workflows/ci.yml)
 
@@ -55,12 +54,10 @@ same workflow:
 | Reloadly adapter | Unit tests and API contract implementation | 🟡 External sandbox pending |
 | Production sales | Requires an approved supplier and operational rollout | ⛔ Not enabled |
 
-Latest local quality gate:
-
-```text
-32 passed, 5 subtests passed
-All checks passed!
-```
+See [validation evidence and operational limits](docs/VALIDACAO-2026-12-08.md)
+for fresh-install results, tested invariants and what remains unverified. A
+Telegram alert is best-effort; the protected **My orders** view is the source
+of truth for delivery.
 
 ## Architecture
 
